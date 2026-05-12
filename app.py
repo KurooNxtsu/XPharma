@@ -35,6 +35,15 @@ logging.basicConfig(level=logging.INFO,
                     format='%(levelname)s | %(name)s | %(message)s')
 log = logging.getLogger(__name__)
 
+# Suppress /v1/models polling from AI dev tools (Cursor, Continue, Ollama, etc.)
+# They probe this endpoint every few seconds looking for a local LLM server.
+# The 404 is correct but the log spam is useless noise.
+class _SuppressModelProbe(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        return 'GET /v1/models' not in record.getMessage()
+
+logging.getLogger('uvicorn.access').addFilter(_SuppressModelProbe())
+
 # ── Load model once at startup (NOT per request) ──────────────────
 # Loading the model takes ~1-2 seconds. Doing it once on startup
 # means every API call is fast. If the model fails to load, the
@@ -171,6 +180,17 @@ def _run_pipeline_task(run_id: str, req: RunRequest):
 # ═══════════════════════════════════════════════════════════════════
 # API ENDPOINTS
 # ═══════════════════════════════════════════════════════════════════
+
+@app.get('/v1/models', tags=['Compat'], include_in_schema=False)
+def openai_models_stub():
+    """
+    Stub for OpenAI-compatible /v1/models endpoint.
+    AI dev tools (Cursor, Continue, Ollama clients) probe this URL to
+    discover local LLM servers. Returning an empty list stops the 404
+    spam and any retry-on-error behaviour from those tools.
+    """
+    return {'object': 'list', 'data': []}
+
 
 @app.get('/', tags=['Health'])
 def health_check():

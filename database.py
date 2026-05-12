@@ -195,6 +195,9 @@ def search_runs_by_score(min_score: float, max_score: float = 1.0) -> List[Dict]
     """Find all runs where the BACE-1 score is in [min_score, max_score]."""
     cursor = runs_col().find(
         {'bace1_score': {'$gte': min_score, '$lte': max_score}},
-        {'run_id': 1, 'smiles': 1, 'bace1_score': 1, 'created_at': 1}
+        {
+            'run_id': 1, 'smiles': 1, 'bace1_score': 1, 'created_at': 1,
+            'is_inhibitor': 1, 'validation_passed': 1,
+        }
     ).sort('bace1_score', DESCENDING)
     return [{**doc, '_id': str(doc['_id'])} for doc in cursor]
