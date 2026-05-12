@@ -73,13 +73,22 @@ def _run_pipeline_task(run_id: str, req: RunRequest):
         log.info(f'[{run_id}] Pipeline started for {req.smiles[:50]}...')
 
         # Stage 0 — Raw prediction
-        pred = predict_bace1_inhibitor(req.smiles, MODEL_PATH)
+        # BUGFIX: pass _MODEL (already loaded at startup) instead of MODEL_PATH
+        # so we don't reload from disk on every request (which also avoids
+        # path issues on non-Windows machines with the hardcoded Windows path).
+        from stage1 import _chemprop_predict_batch
+        _raw_scores = _chemprop_predict_batch([req.smiles], _MODEL)
+        _score = _raw_scores.get(req.smiles)
+        if _score is None:
+            raise RuntimeError(f"Model returned no prediction for: {req.smiles}")
+        _is_inhibitor = bool(_score >= 0.5)
+        _confidence   = "high" if abs(_score - 0.5) > 0.2 else "low"
         update_run(run_id, {
-            'bace1_score':   pred['score'],
-            'is_inhibitor':  pred['is_inhibitor'],
-            'confidence':    pred['confidence'],
+            'bace1_score':   round(_score, 4),
+            'is_inhibitor':  _is_inhibitor,
+            'confidence':    _confidence,
         })
-        log.info(f'[{run_id}] Stage 0 done. Score={pred["score"]:.4f}')
+        log.info(f'[{run_id}] Stage 0 done. Score={_score:.4f}')
 
         # Stage 1 — Fragment generation
         pool = generate_fragments(req.smiles, verbose=False)
@@ -129,13 +138,27 @@ def _run_pipeline_task(run_id: str, req: RunRequest):
         log.info(f'[{run_id}] Stage 6 done. Passed={vr.passed}')
 
         # Stage 7 — Visualization
-        visualize_shap(
+        viz_result = visualize_shap(
             shap_result=shap_result, result=result,
             validation_result=vr, screened=screened, fg=fg,
             display_inline=True,
         )
+        # BUGFIX: visualize_shap() only saves stage7_output.html internally.
+        # shap_map.html is only written in main() (CLI path), never in the API
+        # path — so save_html_paths() was registering a file that didn't exist.
+        # We now write it explicitly here from the returned shap_svg.
+        shap_map_path = os.path.join(OUTPUT_DIR, 'shap_map.html')
+        shap_html = (
+            "<!DOCTYPE html><html>"
+            "<head><meta charset='UTF-8'></head>"
+            "<body style='background:#111;margin:0;padding:16px'>"
+            + viz_result.get('shap_svg', '<p style="color:#aaa">No SHAP SVG generated.</p>')
+            + "</body></html>"
+        )
+        with open(shap_map_path, 'w', encoding='utf-8') as _f:
+            _f.write(shap_html)
         save_html_paths(run_id, OUTPUT_DIR)
-        log.info(f'[{run_id}] Stage 7 done. HTML saved.')
+        log.info(f'[{run_id}] Stage 7 done. HTML saved (including shap_map.html).')
 
         mark_run_complete(run_id)
         log.info(f'[{run_id}] Pipeline COMPLETE.')
@@ -212,4 +235,3 @@ def get_html_output(run_id: str, file_key: str):
 def search_by_score(min_score: float = 0.5, max_score: float = 1.0):
     """Find runs where BACE-1 score is in [min_score, max_score]."""
     return search_runs_by_score(min_score, max_score)
-
